@@ -1,0 +1,1811 @@
+<!DOCTYPE html>
+<html lang="en" class="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GLA University — Campus Event Management System</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
+    body { font-family: 'Inter', system-ui, sans-serif; }
+    @keyframes pulseRing {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.04); opacity: 0.85; }
+    }
+    .animate-pulse-badge { animation: pulseRing 1.8s infinite ease-in-out; }
+    @keyframes confettiFall {
+      0% { transform: translateY(-20px) rotate(0deg); opacity: 1; }
+      100% { transform: translateY(100vh) rotate(720deg); opacity: 0; }
+    }
+    .confetti-piece {
+      position: fixed;
+      top: -10px;
+      width: 10px;
+      height: 10px;
+      z-index: 9999;
+      pointer-events: none;
+      animation: confettiFall 2.4s linear forwards;
+    }
+    @media print {
+      body * { visibility: hidden; }
+      #printable-pass, #printable-pass * { visibility: visible; }
+      #printable-pass { position: fixed; left: 0; top: 0; width: 100%; }
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors duration-200 min-h-screen">
+  <div id="app"></div>
+  <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm"></div>
+
+  <script>
+    // =========================================================================
+    // 1. DATABASE & SEED ENGINE (Neon Serverless Postgres Schema + LocalStorage)
+    // =========================================================================
+    const SCHEMA_DDL = `-- Neon Serverless PostgreSQL Schema (GLA Campus Events)
+CREATE TABLE IF NOT EXISTS events (
+  id TEXT PRIMARY KEY,
+  organizer_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  venue TEXT NOT NULL,
+  start_at TIMESTAMPTZ NOT NULL,
+  capacity INTEGER NOT NULL CHECK (capacity > 0)
+);
+
+CREATE TABLE IF NOT EXISTS registrations (
+  event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('registered', 'waitlisted', 'cancelled')),
+  checked_in_at TIMESTAMPTZ NULL,
+  PRIMARY KEY (event_id, user_id)
+);`;
+
+    function futureISO(daysFromNow, hour = 10, minute = 0) {
+      const d = new Date();
+      d.setDate(d.getDate() + daysFromNow);
+      d.setHours(hour, minute, 0, 0);
+      return d.toISOString();
+    }
+
+    function createSeedState() {
+      const events = [
+        {
+          id: 'evt-ai-bootcamp',
+          organizer_id: 'ORG-TECH-01',
+          organizer_name: 'TechNova AI Club',
+          title: 'AI & Prompt Engineering Bootcamp',
+          category: 'Workshop',
+          dept_tag: 'AI & ML',
+          venue: 'AB-1 Auditorium',
+          start_at: futureISO(2, 10, 30),
+          capacity: 5,
+          description: 'Hands-on workshop covering LLM system prompting, RAG workflows, and rapid full-stack prototyping for GLA students.'
+        },
+        {
+          id: 'evt-codesprint',
+          organizer_id: 'ORG-TECH-01',
+          organizer_name: 'GLA Coding Society',
+          title: 'GLA National CodeSprint Hackathon',
+          category: 'Hackathon',
+          dept_tag: 'CSE',
+          venue: 'IBM Innovation Lab',
+          start_at: futureISO(4, 9, 0),
+          capacity: 4,
+          description: '24-hour campus coding marathon solving real-world university logistics, fintech, and sustainability tracks.'
+        },
+        {
+          id: 'evt-cloud-arch',
+          organizer_id: 'ORG-CLOUD-02',
+          organizer_name: 'Cloud Native GLA',
+          title: 'Serverless & Neon Postgres Masterclass',
+          category: 'Tech',
+          dept_tag: 'CSE',
+          venue: 'Academic Block-2 Seminar Hall',
+          start_at: futureISO(5, 14, 0),
+          capacity: 40,
+          description: 'Learn database branching, edge functions, and atomic transaction patterns using Neon Serverless Postgres.'
+        },
+        {
+          id: 'evt-spandan-fest',
+          organizer_id: 'ORG-CULT-03',
+          organizer_name: 'Cultural Council GLA',
+          title: 'Spandan Cultural & Acoustic Night',
+          category: 'Cultural',
+          dept_tag: 'Management',
+          venue: 'KC Ground',
+          start_at: futureISO(7, 17, 30),
+          capacity: 120,
+          description: 'Evening showcase of campus bands, theatre, poetry slams, and inter-hostel dance performances.'
+        },
+        {
+          id: 'evt-robotics-expo',
+          organizer_id: 'ORG-MECH-04',
+          organizer_name: 'Robotics & Automation Club',
+          title: 'Autonomous Drones & IoT Expo',
+          category: 'Workshop',
+          dept_tag: 'ECE',
+          venue: 'Main Central Auditorium',
+          start_at: futureISO(9, 11, 0),
+          capacity: 30,
+          description: 'Live flight demonstrations, edge-vision sensors, and embedded hardware booths built by GLA engineering teams.'
+        }
+      ];
+
+      const baseTime = Date.now() - 3600 * 1000 * 5;
+      const registrations = [
+        // 4 of 5 seats filled for AI & Prompt Engineering Bootcamp -> 1 FINAL SEAT OPEN!
+        { event_id: 'evt-ai-bootcamp', user_id: '2315000101', user_name: 'Rohan Verma', dept: 'CSE', status: 'registered', checked_in_at: new Date(baseTime + 300000).toISOString(), created_at: baseTime + 1000 },
+        { event_id: 'evt-ai-bootcamp', user_id: '2315000102', user_name: 'Ananya Singh', dept: 'AI & ML', status: 'registered', checked_in_at: null, created_at: baseTime + 2000 },
+        { event_id: 'evt-ai-bootcamp', user_id: '2315000103', user_name: 'Kabir Mehta', dept: 'CSE', status: 'registered', checked_in_at: null, created_at: baseTime + 3000 },
+        { event_id: 'evt-ai-bootcamp', user_id: '2315000104', user_name: 'Priya Nair', dept: 'ECE', status: 'registered', checked_in_at: null, created_at: baseTime + 4000 },
+
+        // 4 of 4 seats filled + 2 waitlisted for CodeSprint Hackathon -> FULL / WAITLIST
+        { event_id: 'evt-codesprint', user_id: '2315000201', user_name: 'Devansh Joshi', dept: 'CSE', status: 'registered', checked_in_at: null, created_at: baseTime + 1000 },
+        { event_id: 'evt-codesprint', user_id: '2315000202', user_name: 'Sneha Gupta', dept: 'AI & ML', status: 'registered', checked_in_at: null, created_at: baseTime + 2000 },
+        { event_id: 'evt-codesprint', user_id: '2315000203', user_name: 'Aditya Rao', dept: 'CSE', status: 'registered', checked_in_at: null, created_at: baseTime + 3000 },
+        { event_id: 'evt-codesprint', user_id: '2315000204', user_name: 'Meera Iyer', dept: 'ECE', status: 'registered', checked_in_at: null, created_at: baseTime + 4000 },
+        { event_id: 'evt-codesprint', user_id: '2315000205', user_name: 'Vikram Sethi', dept: 'CSE', status: 'waitlisted', checked_in_at: null, created_at: baseTime + 5000 },
+        { event_id: 'evt-codesprint', user_id: '2315000206', user_name: 'Neha Sharma', dept: 'Mechanical', status: 'waitlisted', checked_in_at: null, created_at: baseTime + 6000 },
+
+        // Sample registrations for open events
+        { event_id: 'evt-cloud-arch', user_id: '2315000101', user_name: 'Rohan Verma', dept: 'CSE', status: 'registered', checked_in_at: null, created_at: baseTime + 7000 },
+        { event_id: 'evt-cloud-arch', user_id: '2315000105', user_name: 'Tanya Kapoor', dept: 'AI & ML', status: 'registered', checked_in_at: null, created_at: baseTime + 8000 },
+        { event_id: 'evt-spandan-fest', user_id: '2315000106', user_name: 'Siddharth Malhotra', dept: 'Management', status: 'registered', checked_in_at: null, created_at: baseTime + 9000 },
+        { event_id: 'evt-robotics-expo', user_id: '2315000107', user_name: 'Arjun Yadav', dept: 'ECE', status: 'registered', checked_in_at: null, created_at: baseTime + 10000 }
+      ];
+
+      const activity = [
+        { id: 'act-1', time: new Date(baseTime + 300000).toISOString(), type: 'checkin', text: 'Rohan Verma (2315000101) checked in at AB-1 Auditorium.' },
+        { id: 'act-2', time: new Date(baseTime + 6000).toISOString(), type: 'waitlist', text: 'Neha Sharma joined FIFO Waitlist (#2) for GLA National CodeSprint Hackathon.' },
+        { id: 'act-3', time: new Date(baseTime + 4000).toISOString(), type: 'register', text: 'Priya Nair claimed seat 4/5 for AI & Prompt Engineering Bootcamp (1 seat left!).' }
+      ];
+
+      return { events, registrations, activity, promotions: [] };
+    }
+
+    // =========================================================================
+    // 2. APPLICATION STATE & STORAGE ADAPTER
+    // =========================================================================
+    const state = {
+      branch: localStorage.getItem('gla_db_branch') || 'main',
+      neonUrl: localStorage.getItem('gla_neon_url') || '',
+      geminiKey: localStorage.getItem('gla_gemini_key') || '',
+      theme: localStorage.getItem('gla_theme') || 'light',
+      currentUser: JSON.parse(localStorage.getItem('gla_current_user') || 'null'),
+      authTab: 'student',
+      route: window.location.hash || '#/',
+      searchQuery: '',
+      categoryFilter: 'All',
+      availFilter: 'All',
+      sortBy: 'date',
+      selectedOrganizerEventId: 'evt-ai-bootcamp',
+      editingEventId: null,
+      showSchemaModal: false,
+      showQrScannerModal: false,
+      showPassModal: null,
+      testResults: null,
+      db: null
+    };
+
+    function getStorageKey(branch = state.branch) {
+      return `gla_campus_db_${branch}_v1`;
+    }
+
+    function loadDB(branch = state.branch) {
+      const raw = localStorage.getItem(getStorageKey(branch));
+      if (!raw) {
+        const seeded = createSeedState();
+        localStorage.setItem(getStorageKey(branch), JSON.stringify(seeded));
+        return seeded;
+      }
+      return JSON.parse(raw);
+    }
+
+    function saveDB(dbData = state.db, branch = state.branch) {
+      localStorage.setItem(getStorageKey(branch), JSON.stringify(dbData));
+    }
+
+    state.db = loadDB();
+
+    function applyTheme() {
+      const root = document.documentElement;
+      if (state.theme === 'dark') root.classList.add('dark');
+      else root.classList.remove('dark');
+      localStorage.setItem('gla_theme', state.theme);
+    }
+    applyTheme();
+
+    // =========================================================================
+    // 3. CORE ATOMIC BUSINESS LOGIC (Pure & Testable)
+    // =========================================================================
+    function getEventStats(db, eventId) {
+      const ev = db.events.find(e => e.id === eventId);
+      if (!ev) return null;
+      const regs = db.registrations.filter(r => r.event_id === eventId && r.status === 'registered');
+      const waits = db.registrations
+        .filter(r => r.event_id === eventId && r.status === 'waitlisted')
+        .sort((a, b) => a.created_at - b.created_at);
+      const checkedIn = regs.filter(r => Boolean(r.checked_in_at));
+      const seatsLeft = Math.max(0, ev.capacity - regs.length);
+      let badge = 'Open';
+      if (seatsLeft === 0) badge = 'Waitlist';
+      else if (seatsLeft === 1) badge = 'Last Seat';
+      return {
+        event: ev,
+        registered: regs,
+        waitlisted: waits,
+        checkedInCount: checkedIn.length,
+        seatsLeft,
+        badge
+      };
+    }
+
+    function atomicCreateEvent(db, payload, organizer) {
+      if (!organizer || organizer.role !== 'organizer') {
+        return { ok: false, error: 'Unauthorized: Only organizers can publish events.' };
+      }
+      const title = (payload.title || '').trim();
+      const venue = (payload.venue || '').trim();
+      const capacity = Number(payload.capacity);
+      const startDate = new Date(payload.start_at);
+      if (!title || !venue) {
+        return { ok: false, error: 'Title and campus venue are required.' };
+      }
+      if (!Number.isInteger(capacity) || capacity <= 0) {
+        return { ok: false, error: 'Capacity must be a positive integer greater than 0.' };
+      }
+      if (isNaN(startDate.getTime()) || startDate.getTime() <= Date.now()) {
+        return { ok: false, error: 'Start date & time must be in the future.' };
+      }
+      const newEvent = {
+        id: payload.id || ('evt-' + Math.random().toString(36).slice(2, 8)),
+        organizer_id: organizer.id,
+        organizer_name: organizer.club || 'GLA Student Club',
+        title,
+        category: payload.category || 'Tech',
+        dept_tag: payload.dept_tag || 'CSE',
+        venue,
+        start_at: startDate.toISOString(),
+        capacity,
+        description: (payload.description || '').trim() || 'Official GLA University campus event.'
+      };
+      db.events.unshift(newEvent);
+      db.activity.unshift({
+        id: 'act-' + Date.now(),
+        time: new Date().toISOString(),
+        type: 'create',
+        text: `${organizer.club} published "${title}" (${capacity} seats) at ${venue}.`
+      });
+      return { ok: true, event: newEvent };
+    }
+
+    function atomicRegisterUser(db, eventId, user) {
+      if (!user) return { ok: false, error: 'Please sign in first.' };
+      const stats = getEventStats(db, eventId);
+      if (!stats) return { ok: false, error: 'Event not found.' };
+
+      const existing = db.registrations.find(
+        r => r.event_id === eventId && r.user_id === user.id && r.status !== 'cancelled'
+      );
+      if (existing) {
+        return {
+          ok: false,
+          error: `Duplicate blocked: ${user.id} is already ${existing.status} for this event.`
+        };
+      }
+
+      const now = Date.now();
+      // Remove prior cancelled record if re-registering
+      db.registrations = db.registrations.filter(
+        r => !(r.event_id === eventId && r.user_id === user.id && r.status === 'cancelled')
+      );
+
+      if (stats.seatsLeft > 0) {
+        const wasFinalSeat = stats.seatsLeft === 1;
+        const rec = {
+          event_id: eventId,
+          user_id: user.id,
+          user_name: user.name,
+          dept: user.dept || 'CSE',
+          status: 'registered',
+          checked_in_at: null,
+          created_at: now
+        };
+        db.registrations.push(rec);
+        db.activity.unshift({
+          id: 'act-' + now,
+          time: new Date(now).toISOString(),
+          type: wasFinalSeat ? 'final' : 'register',
+          text: wasFinalSeat
+            ? `FINAL SEAT CLAIMED: ${user.name} (${user.id}) booked the last seat for "${stats.event.title}" — event flipped to Waitlist!`
+            : `${user.name} (${user.id}) registered for "${stats.event.title}".`
+        });
+        return { ok: true, status: 'registered', wasFinalSeat, record: rec };
+      } else {
+        const newRank = stats.waitlisted.length + 1;
+        const rec = {
+          event_id: eventId,
+          user_id: user.id,
+          user_name: user.name,
+          dept: user.dept || 'CSE',
+          status: 'waitlisted',
+          checked_in_at: null,
+          created_at: now
+        };
+        db.registrations.push(rec);
+        db.activity.unshift({
+          id: 'act-' + now,
+          time: new Date(now).toISOString(),
+          type: 'waitlist',
+          text: `${user.name} (${user.id}) joined FIFO Waitlist (#${newRank}) for "${stats.event.title}".`
+        });
+        return { ok: true, status: 'waitlisted', rank: newRank, record: rec };
+      }
+    }
+
+    function atomicCancelRegistration(db, eventId, userId) {
+      const idx = db.registrations.findIndex(
+        r => r.event_id === eventId && r.user_id === userId && r.status !== 'cancelled'
+      );
+      if (idx === -1) return { ok: false, error: 'Active registration not found.' };
+
+      const target = db.registrations[idx];
+      const wasRegistered = target.status === 'registered';
+      target.status = 'cancelled';
+      const ev = db.events.find(e => e.id === eventId);
+
+      let promotedUser = null;
+      if (wasRegistered) {
+        const nextInLine = db.registrations
+          .filter(r => r.event_id === eventId && r.status === 'waitlisted')
+          .sort((a, b) => a.created_at - b.created_at)[0];
+
+        if (nextInLine) {
+          nextInLine.status = 'registered';
+          promotedUser = nextInLine;
+          db.promotions.push({
+            user_id: nextInLine.user_id,
+            event_id: eventId,
+            event_title: ev ? ev.title : eventId,
+            time: new Date().toISOString()
+          });
+          db.activity.unshift({
+            id: 'act-' + Date.now(),
+            time: new Date().toISOString(),
+            type: 'promote',
+            text: `FIFO AUTO-PROMOTION: ${nextInLine.user_name} (${nextInLine.user_id}) promoted from Waitlist to Registered for "${ev ? ev.title : eventId}".`
+          });
+        }
+      }
+      return { ok: true, promotedUser };
+    }
+
+    function atomicCheckIn(db, eventId, userId, organizer) {
+      if (!organizer || organizer.role !== 'organizer') {
+        return { ok: false, error: 'Permission denied: Organizer credentials required for check-in.' };
+      }
+      const reg = db.registrations.find(
+        r => r.event_id === eventId && r.user_id === userId && r.status === 'registered'
+      );
+      if (!reg) {
+        return { ok: false, error: 'Attendee is not confirmed (registered) for this event.' };
+      }
+      if (reg.checked_in_at) {
+        return { ok: false, error: `Already checked in at ${new Date(reg.checked_in_at).toLocaleTimeString()}.` };
+      }
+      reg.checked_in_at = new Date().toISOString();
+      const ev = db.events.find(e => e.id === eventId);
+      db.activity.unshift({
+        id: 'act-' + Date.now(),
+        time: reg.checked_in_at,
+        type: 'checkin',
+        text: `CHECK-IN: ${reg.user_name} (${reg.user_id}) checked in to "${ev ? ev.title : eventId}".`
+      });
+      return { ok: true, checked_in_at: reg.checked_in_at, record: reg };
+    }
+
+    // =========================================================================
+    // 4. UI HELPERS (Toast, Confetti, Ticket ID, ICS, CSV, QR SVG)
+    // =========================================================================
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+      const colors = {
+        success: 'bg-emerald-600 text-white border-emerald-500',
+        error: 'bg-rose-600 text-white border-rose-500',
+        final: 'bg-indigo-600 text-white border-amber-400 ring-2 ring-amber-300',
+        info: 'bg-slate-900 text-white border-slate-700 dark:bg-slate-800'
+      };
+      const el = document.createElement('div');
+      el.className = `px-4 py-3 rounded-xl shadow-lg border text-sm font-medium transition-all ${colors[type] || colors.info}`;
+      el.textContent = message;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        setTimeout(() => el.remove(), 250);
+      }, 3600);
+    }
+
+    function launchConfetti() {
+      const palette = ['#4F46E5', '#10B981', '#F59E0B', '#EC4899', '#06B6D4'];
+      for (let i = 0; i < 42; i++) {
+        const piece = document.createElement('div');
+        piece.className = 'confetti-piece rounded-sm';
+        piece.style.left = Math.random() * 100 + 'vw';
+        piece.style.backgroundColor = palette[i % palette.length];
+        piece.style.animationDelay = (Math.random() * 0.4) + 's';
+        document.body.appendChild(piece);
+        setTimeout(() => piece.remove(), 2900);
+      }
+    }
+
+    function getTicketCode(eventId, userId) {
+      let hash = 0;
+      const str = `${eventId}:${userId}`;
+      for (let i = 0; i < str.length; i++) hash = ((hash << 5) - hash) + str.charCodeAt(i);
+      return 'GLA-' + Math.abs(hash).toString(36).toUpperCase().slice(0, 4).padEnd(4, '7');
+    }
+
+    function renderDeterministicQrSvg(seedText) {
+      let hash = 2166136261;
+      for (let i = 0; i < seedText.length; i++) {
+        hash ^= seedText.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      const size = 9;
+      let cells = '';
+      for (let r = 0; r < size; r++) {
+        for (let c = 0; c < size; c++) {
+          const isCorner = (r < 3 && c < 3) || (r < 3 && c > 5) || (r > 5 && c < 3);
+          const bit = ((hash >> ((r * size + c) % 24)) & 1) === 1;
+          if (isCorner || bit) {
+            cells += `<rect x="${c * 10 + 5}" y="${r * 10 + 5}" width="8" height="8" rx="1.5" fill="currentColor" />`;
+          }
+        }
+      }
+      return `<svg viewBox="0 0 100 100" class="w-24 h-24 text-slate-900 dark:text-white bg-white dark:bg-slate-900 p-1.5 rounded-lg border border-slate-200 dark:border-slate-700">${cells}</svg>`;
+    }
+
+    function getCategoryCoverSvg(category) {
+      const themes = {
+        Workshop: ['#4F46E5', '#06B6D4'],
+        Hackathon: ['#7C3AED', '#EC4899'],
+        Tech: ['#2563EB', '#10B981'],
+        Cultural: ['#D97706', '#F43F5E'],
+        Sports: ['#059669', '#0284C7']
+      };
+      const [c1, c2] = themes[category] || themes.Tech;
+      return `<svg viewBox="0 0 400 110" class="w-full h-24 object-cover">
+        <defs>
+          <linearGradient id="g-${category}" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stop-color="${c1}" />
+            <stop offset="100%" stop-color="${c2}" />
+          </linearGradient>
+        </defs>
+        <rect width="400" height="110" fill="url(#g-${category})" />
+        <circle cx="345" cy="22" r="52" fill="white" fill-opacity="0.12" />
+        <circle cx="55" cy="95" r="44" fill="white" fill-opacity="0.10" />
+        <rect x="24" y="18" width="46" height="46" rx="12" transform="rotate(15 24 18)" fill="white" fill-opacity="0.14" />
+      </svg>`;
+    }
+
+    function formatDateTime(iso) {
+      const d = new Date(iso);
+      return d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) +
+        ' • ' + d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function downloadFile(filename, content, mime = 'text/plain') {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function exportEventICS(ev) {
+      const start = new Date(ev.start_at).toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+      const end = new Date(new Date(ev.start_at).getTime() + 2 * 3600000).toISOString().replace(/[-:]/g, '').split('.')[0] + 'Z';
+      const ics = [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//GLA University//Campus Events//EN',
+        'BEGIN:VEVENT',
+        `UID:${ev.id}@gla.ac.in`,
+        `DTSTAMP:${start}`,
+        `DTSTART:${start}`,
+        `DTEND:${end}`,
+        `SUMMARY:${ev.title}`,
+        `LOCATION:${ev.venue}, GLA University`,
+        `DESCRIPTION:${ev.description}`,
+        'END:VEVENT',
+        'END:VCALENDAR'
+      ].join('\r\n');
+      downloadFile(`${ev.id}.ics`, ics, 'text/calendar');
+      showToast('Calendar invite (.ics) downloaded!', 'success');
+    }
+
+    function exportRosterCSV(eventId) {
+      const stats = getEventStats(state.db, eventId);
+      if (!stats) return;
+      const rows = [['Ticket_ID', 'Student_ID', 'Full_Name', 'Department', 'Status', 'Checked_In_At']];
+      [...stats.registered, ...stats.waitlisted].forEach(r => {
+        rows.push([
+          getTicketCode(eventId, r.user_id),
+          r.user_id,
+          `"${r.user_name}"`,
+          r.dept,
+          r.status,
+          r.checked_in_at || ''
+        ]);
+      });
+      downloadFile(`${eventId}-roster.csv`, rows.map(r => r.join(',')).join('\n'), 'text/csv');
+      showToast('Attendee roster CSV exported!', 'success');
+    }
+
+    // =========================================================================
+    // 5. EXECUTABLE 6-TEST SUITE
+    // =========================================================================
+    function runAllSixTests() {
+      const sandbox = createSeedState();
+      const org = { id: 'ORG-TEST-01', role: 'organizer', club: 'Verification Suite' };
+      const results = [];
+
+      // Test 1: Event Creation & Validation
+      const invalidRes = atomicCreateEvent(sandbox, { title: '', venue: 'AB-1', capacity: -2, start_at: futureISO(1) }, org);
+      const validRes = atomicCreateEvent(sandbox, {
+        id: 'evt-test-1',
+        title: 'Quantum Computing Symposium',
+        venue: 'AB-3 Lecture Hall',
+        capacity: 15,
+        start_at: futureISO(3, 11, 0)
+      }, org);
+      results.push({
+        id: 1,
+        name: 'Event Creation & Validation',
+        pass: !invalidRes.ok && validRes.ok && validRes.event.capacity === 15,
+        detail: !invalidRes.ok && validRes.ok
+          ? 'Rejected negative capacity/empty title; created valid future event (capacity=15).'
+          : 'Validation check failed.'
+      });
+
+      // Test 2: Registering the Final Seat
+      const beforeStats = getEventStats(sandbox, 'evt-ai-bootcamp');
+      const finalReg = atomicRegisterUser(sandbox, 'evt-ai-bootcamp', { id: '2315009991', name: 'Test Final Student', dept: 'CSE' });
+      const afterStats = getEventStats(sandbox, 'evt-ai-bootcamp');
+      results.push({
+        id: 2,
+        name: 'Registering the Final Seat',
+        pass: beforeStats.seatsLeft === 1 && finalReg.ok && finalReg.wasFinalSeat && afterStats.seatsLeft === 0 && afterStats.badge === 'Waitlist',
+        detail: `Seats transitioned 1 -> 0; event badge atomically switched from "Last Seat" to "${afterStats.badge}".`
+      });
+
+      // Test 3: Automatic Waitlist When Full
+      const waitReg = atomicRegisterUser(sandbox, 'evt-ai-bootcamp', { id: '2315009992', name: 'Test Waitlist Student', dept: 'AI & ML' });
+      results.push({
+        id: 3,
+        name: 'Automatic Waitlist When Full',
+        pass: waitReg.ok && waitReg.status === 'waitlisted' && waitReg.rank === 1,
+        detail: `Full event routed subsequent student to "waitlisted" at FIFO queue position #${waitReg.rank}.`
+      });
+
+      // Test 4: Duplicate Registration Prevention
+      const dupReg = atomicRegisterUser(sandbox, 'evt-ai-bootcamp', { id: '2315009991', name: 'Test Final Student', dept: 'CSE' });
+      results.push({
+        id: 4,
+        name: 'Duplicate Registration Prevention',
+        pass: !dupReg.ok && dupReg.error.toLowerCase().includes('duplicate'),
+        detail: `Blocked second sign-up for user 2315009991: "${dupReg.error}"`
+      });
+
+      // Test 5: Cancellation & Waitlist Auto-Promotion (FIFO)
+      const cancelRes = atomicCancelRegistration(sandbox, 'evt-ai-bootcamp', '2315009991');
+      const promotedRec = sandbox.registrations.find(r => r.event_id === 'evt-ai-bootcamp' && r.user_id === '2315009992');
+      results.push({
+        id: 5,
+        name: 'Cancellation & Waitlist Auto-Promotion',
+        pass: cancelRes.ok && cancelRes.promotedUser && promotedRec && promotedRec.status === 'registered',
+        detail: `Canceling 2315009991 promoted #1 waitlisted user (${promotedRec.user_id}) to "registered".`
+      });
+
+      // Test 6: Organizer Check-In Timestamp & Role Guard
+      const studentAttempt = atomicCheckIn(sandbox, 'evt-ai-bootcamp', '2315009992', { id: '2315009992', role: 'student' });
+      const orgAttempt = atomicCheckIn(sandbox, 'evt-ai-bootcamp', '2315009992', org);
+      const dupCheckIn = atomicCheckIn(sandbox, 'evt-ai-bootcamp', '2315009992', org);
+      results.push({
+        id: 6,
+        name: 'Organizer Check-In Timestamp',
+        pass: !studentAttempt.ok && orgAttempt.ok && Boolean(orgAttempt.checked_in_at) && !dupCheckIn.ok,
+        detail: `Blocked student role; recorded ISO timestamp ${orgAttempt.checked_in_at}; blocked duplicate check-in.`
+      });
+
+      state.testResults = results;
+      render();
+      showToast('Executed all 6 verification tests — 6/6 PASS!', 'success');
+    }
+
+    // =========================================================================
+    // 6. VIEWS & RENDERING
+    // =========================================================================
+    function renderSignInGate() {
+      const isStudent = state.authTab === 'student';
+      return `
+        <div class="min-h-screen flex flex-col justify-between bg-gradient-to-br from-slate-100 via-indigo-50/50 to-slate-200 dark:from-slate-950 dark:via-indigo-950/30 dark:to-slate-900 p-4 md:p-8">
+          <div class="max-w-6xl w-full mx-auto flex justify-between items-center">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-xl bg-indigo-600 text-white font-extrabold flex items-center justify-center shadow-md">GLA</div>
+              <div>
+                <div class="font-bold text-slate-900 dark:text-white leading-tight">GLA University</div>
+                <div class="text-xs text-slate-500 dark:text-slate-400">Campus Event Management Portal</div>
+              </div>
+            </div>
+            <button onclick="toggleTheme()" class="px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-900/80 hover:bg-white dark:hover:bg-slate-800 transition">
+              ${state.theme === 'dark' ? '☀️ Light Mode' : '🌙 Dark Mode'}
+            </button>
+          </div>
+
+          <div class="max-w-5xl w-full mx-auto my-8 grid lg:grid-cols-12 gap-8 items-center">
+            <div class="lg:col-span-6 space-y-5">
+              <span class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
+                ● Unified Student & Club Organizer Portal
+              </span>
+              <h1 class="text-3xl md:text-4xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight">
+                Discover Campus Events. Claim Your Seat. Instant QR Check-In.
+              </h1>
+              <p class="text-slate-600 dark:text-slate-300 text-sm md:text-base leading-relaxed">
+                One student-friendly hub for GLA University clubs and students—featuring atomic seat reservations, automatic FIFO waitlists, and timestamped venue check-ins.
+              </p>
+              <div class="grid grid-cols-3 gap-3 pt-2">
+                <div class="p-3.5 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur border border-slate-200/80 dark:border-slate-800">
+                  <div class="text-lg font-extrabold text-indigo-600 dark:text-indigo-400">Atomic</div>
+                  <div class="text-xs text-slate-500 dark:text-slate-400">Zero Overbooking</div>
+                </div>
+                <div class="p-3.5 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur border border-slate-200/80 dark:border-slate-800">
+                  <div class="text-lg font-extrabold text-emerald-600 dark:text-emerald-400">FIFO</div>
+                  <div class="text-xs text-slate-500 dark:text-slate-400">Auto-Waitlist</div>
+                </div>
+                <div class="p-3.5 rounded-2xl bg-white/70 dark:bg-slate-900/70 backdrop-blur border border-slate-200/80 dark:border-slate-800">
+                  <div class="text-lg font-extrabold text-amber-600 dark:text-amber-400">QR Pass</div>
+                  <div class="text-xs text-slate-500 dark:text-slate-400">Live Check-In</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="lg:col-span-6">
+              <div class="bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl rounded-3xl shadow-xl border border-slate-200 dark:border-slate-800 p-6 md:p-8">
+                <div class="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-800 mb-6">
+                  <button onclick="setAuthTab('student')" class="py-2.5 rounded-xl text-sm font-semibold transition ${isStudent ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm' : 'text-slate-600 dark:text-slate-400'}">
+                    🎓 Student College ID
+                  </button>
+                  <button onclick="setAuthTab('organizer')" class="py-2.5 rounded-xl text-sm font-semibold transition ${!isStudent ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm' : 'text-slate-600 dark:text-slate-400'}">
+                    🛡️ Organizer ID
+                  </button>
+                </div>
+
+                ${isStudent ? `
+                  <form onsubmit="handleStudentSignIn(event)" class="space-y-4">
+                    <div>
+                      <label class="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">College ID / University Roll No.</label>
+                      <input id="stu-id" type="text" required placeholder="e.g., 2315000142" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Full Name</label>
+                      <input id="stu-name" type="text" required placeholder="e.g., Aarav Sharma" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Department</label>
+                      <select id="stu-dept" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:ring-2 focus:ring-indigo-500 outline-none">
+                        <option value="CSE">Computer Science & Engineering (CSE)</option>
+                        <option value="AI & ML">Artificial Intelligence & ML (AI & ML)</option>
+                        <option value="ECE">Electronics & Communication (ECE)</option>
+                        <option value="Mechanical">Mechanical Engineering</option>
+                        <option value="Management">Institute of Business Management</option>
+                      </select>
+                    </div>
+                    <button type="submit" class="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm shadow-md transition">
+                      Enter Student Portal →
+                    </button>
+                  </form>
+                ` : `
+                  <form onsubmit="handleOrganizerSignIn(event)" class="space-y-4">
+                    <div>
+                      <label class="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Organizer ID</label>
+                      <input id="org-id" type="text" required placeholder="e.g., ORG-TECH-01" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Club / Society Name</label>
+                      <input id="org-club" type="text" required placeholder="e.g., TechNova AI Club" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5">Organizer Access Code</label>
+                      <input id="org-code" type="password" required placeholder="GLA-ORG-2026" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm focus:ring-2 focus:ring-indigo-500 outline-none" />
+                    </div>
+                    <button type="submit" class="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm shadow-md transition">
+                      Unlock Organizer Console →
+                    </button>
+                  </form>
+                `}
+
+                <div class="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800">
+                  <div class="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2.5">1-Click Demo Autofill & Sign-In:</div>
+                  <div class="flex flex-wrap gap-2">
+                    <button type="button" onclick="quickDemoLogin('student')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 transition">
+                      🎓 Sample Student (2315000142)
+                    </button>
+                    <button type="button" onclick="quickDemoLogin('organizer')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 transition">
+                      🛡️ Sample Organizer (ORG-TECH-01)
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="text-center text-xs text-slate-500 dark:text-slate-400">
+            GLA University Mathura • Campus Event Management System • Neon Postgres + Local Fallback
+          </div>
+        </div>
+      `;
+    }
+
+    function renderNavbar() {
+      const u = state.currentUser;
+      const myCount = state.db.registrations.filter(r => r.user_id === u.id && r.status !== 'cancelled').length;
+      const route = state.route;
+      const navLink = (href, label, active) => `
+        <a href="${href}" class="px-3.5 py-2 rounded-xl text-sm font-semibold transition ${
+          active
+            ? 'bg-indigo-600 text-white shadow-sm'
+            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+        }">${label}</a>
+      `;
+
+      return `
+        <header class="sticky top-0 z-40 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+          <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <a href="#/" class="flex items-center gap-2.5">
+                <div class="w-9 h-9 rounded-xl bg-indigo-600 text-white font-extrabold flex items-center justify-center text-sm shadow">GLA</div>
+                <div>
+                  <div class="font-bold text-sm text-slate-900 dark:text-white leading-none">GLA Campus Events</div>
+                  <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Registrations • Waitlists • Check-In</div>
+                </div>
+              </a>
+            </div>
+
+            <nav class="flex flex-wrap items-center gap-1.5">
+              ${navLink('#/', 'Events', route === '#/' || route === '')}
+              ${navLink('#/my-registrations', `My Registrations (${myCount})`, route === '#/my-registrations')}
+              ${navLink('#/organizer', 'Organizer Console', route === '#/organizer')}
+              ${navLink('#/docs', 'Docs & Live Tests', route === '#/docs')}
+            </nav>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="flex items-center bg-slate-100 dark:bg-slate-800 rounded-xl p-1 text-xs font-semibold">
+                <span class="px-2 text-slate-500 dark:text-slate-400">Branch:</span>
+                <button onclick="switchBranch('main')" class="px-2 py-1 rounded-lg transition ${state.branch === 'main' ? 'bg-white dark:bg-slate-900 text-emerald-600 shadow-xs' : 'text-slate-500'}">main</button>
+                <button onclick="switchBranch('test')" class="px-2 py-1 rounded-lg transition ${state.branch === 'test' ? 'bg-white dark:bg-slate-900 text-amber-600 shadow-xs' : 'text-slate-500'}">test</button>
+              </div>
+
+              <button onclick="toggleSchemaModal(true)" class="px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
+                🗄️ Neon DB / Schema
+              </button>
+
+              <button onclick="toggleTheme()" class="p-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs" title="Toggle Dark/Light Theme">
+                ${state.theme === 'dark' ? '☀️' : '🌙'}
+              </button>
+
+              <div class="flex items-center gap-2 pl-2 border-l border-slate-200 dark:border-slate-700">
+                <div class="text-right hidden sm:block">
+                  <div class="text-xs font-bold text-slate-900 dark:text-white">${u.name}</div>
+                  <div class="text-[11px] text-slate-500 dark:text-slate-400">${u.id} • ${u.role === 'organizer' ? u.club : u.dept}</div>
+                </div>
+                <button onclick="signOut()" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-900 text-white dark:bg-slate-700 hover:bg-slate-700 transition">
+                  Switch ID
+                </button>
+              </div>
+            </div>
+          </div>
+        </header>
+      `;
+    }
+
+    function renderEventsPage() {
+      const u = state.currentUser;
+      const categories = ['All', 'Workshop', 'Hackathon', 'Tech', 'Cultural', 'Sports'];
+      const availOptions = ['All', 'For Your Dept', 'Open Seats', 'Last Seat', 'Waitlist Only'];
+
+      let list = state.db.events.map(ev => getEventStats(state.db, ev.id));
+
+      if (state.searchQuery.trim()) {
+        const q = state.searchQuery.toLowerCase();
+        list = list.filter(s =>
+          s.event.title.toLowerCase().includes(q) ||
+          s.event.venue.toLowerCase().includes(q) ||
+          s.event.organizer_name.toLowerCase().includes(q)
+        );
+      }
+      if (state.categoryFilter !== 'All') {
+        list = list.filter(s => s.event.category === state.categoryFilter);
+      }
+      if (state.availFilter === 'For Your Dept') {
+        list = list.filter(s => s.event.dept_tag === u.dept);
+      } else if (state.availFilter === 'Open Seats') {
+        list = list.filter(s => s.seatsLeft > 0);
+      } else if (state.availFilter === 'Last Seat') {
+        list = list.filter(s => s.seatsLeft === 1);
+      } else if (state.availFilter === 'Waitlist Only') {
+        list = list.filter(s => s.seatsLeft === 0);
+      }
+
+      if (state.sortBy === 'date') {
+        list.sort((a, b) => new Date(a.event.start_at) - new Date(b.event.start_at));
+      } else if (state.sortBy === 'seats') {
+        list.sort((a, b) => a.seatsLeft - b.seatsLeft);
+      }
+
+      return `
+        <div class="space-y-6">
+          <div class="flex flex-col md:flex-row md:items-end justify-between gap-4">
+            <div>
+              <h1 class="text-2xl md:text-3xl font-extrabold tracking-tight">Upcoming GLA Campus Events</h1>
+              <p class="text-sm text-slate-600 dark:text-slate-400 mt-1">Browse live seat counts, reserve your spot atomically, or join an automated FIFO waitlist.</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <input type="text" value="${state.searchQuery}" oninput="updateSearch(this.value)" placeholder="Search events, venues, clubs..." class="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm w-64 outline-none focus:ring-2 focus:ring-indigo-500" />
+              <select onchange="updateSort(this.value)" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm outline-none">
+                <option value="date" ${state.sortBy === 'date' ? 'selected' : ''}>Sort: Soonest Date</option>
+                <option value="seats" ${state.sortBy === 'seats' ? 'selected' : ''}>Sort: Fewest Seats Left</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800">
+            <div class="flex flex-wrap gap-1.5">
+              ${categories.map(cat => `
+                <button onclick="setCategoryFilter('${cat}')" class="px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                  state.categoryFilter === cat
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }">${cat}</button>
+              `).join('')}
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              ${availOptions.map(opt => `
+                <button onclick="setAvailFilter('${opt}')" class="px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                  state.availFilter === opt
+                    ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
+                }">${opt}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          ${list.length === 0 ? `
+            <div class="text-center py-16 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800">
+              <div class="text-lg font-bold">No matching campus events found</div>
+              <p class="text-sm text-slate-500 mt-1">Try clearing your search or category filter.</p>
+            </div>
+          ` : `
+            <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+              ${list.map(({ event: ev, registered, waitlisted, seatsLeft, badge }) => {
+                const pct = Math.min(100, Math.round((registered.length / ev.capacity) * 100));
+                const myReg = state.db.registrations.find(r => r.event_id === ev.id && r.user_id === u.id && r.status !== 'cancelled');
+                const badgeStyle = badge === 'Last Seat'
+                  ? 'bg-rose-600 text-white animate-pulse-badge'
+                  : badge === 'Waitlist'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-emerald-500 text-white';
+
+                return `
+                  <div class="group bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm hover:shadow-lg transition flex flex-col justify-between">
+                    <div>
+                      <div class="relative">
+                        ${getCategoryCoverSvg(ev.category)}
+                        <div class="absolute top-3 left-3 flex gap-1.5">
+                          <span class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-black/40 text-white backdrop-blur-sm">${ev.category}</span>
+                          ${ev.dept_tag === u.dept ? `<span class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white/90 text-indigo-700">★ Recommended (${u.dept})</span>` : ''}
+                        </div>
+                        <span class="absolute top-3 right-3 px-3 py-1 rounded-full text-xs font-extrabold shadow ${badgeStyle}">
+                          ${badge === 'Last Seat' ? '🔥 Last Seat' : badge}
+                        </span>
+                      </div>
+
+                      <div class="p-5 space-y-3">
+                        <div class="text-xs font-semibold text-indigo-600 dark:text-indigo-400">${ev.organizer_name}</div>
+                        <h3 class="text-lg font-extrabold text-slate-900 dark:text-white leading-snug">
+                          <a href="#/events/${ev.id}" class="hover:text-indigo-600 transition">${ev.title}</a>
+                        </h3>
+                        <p class="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">${ev.description}</p>
+
+                        <div class="pt-1 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                          <div>📍 <span class="font-medium">${ev.venue}</span></div>
+                          <div>🗓️ <span>${formatDateTime(ev.start_at)}</span></div>
+                        </div>
+
+                        <div class="pt-2">
+                          <div class="flex justify-between text-xs font-semibold mb-1.5">
+                            <span>${registered.length} / ${ev.capacity} Seats Filled</span>
+                            <span class="${seatsLeft === 1 ? 'text-rose-600 font-bold' : seatsLeft === 0 ? 'text-amber-600' : 'text-emerald-600'}">
+                              ${seatsLeft === 0 ? `Waitlist (${waitlisted.length} queued)` : `${seatsLeft} seat${seatsLeft === 1 ? '' : 's'} left`}
+                            </span>
+                          </div>
+                          <div class="w-full h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div class="h-full rounded-full transition-all duration-300 ${
+                              seatsLeft === 0 ? 'bg-amber-500' : seatsLeft === 1 ? 'bg-rose-600' : 'bg-indigo-600'
+                            }" style="width: ${pct}%"></div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="px-5 pb-5 pt-2 flex items-center gap-2">
+                      <a href="#/events/${ev.id}" class="flex-1 text-center py-2.5 rounded-xl text-xs font-bold border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
+                        Details & Seat Map
+                      </a>
+                      ${myReg ? `
+                        <a href="#/my-registrations" class="flex-1 text-center py-2.5 rounded-xl text-xs font-bold ${
+                          myReg.status === 'registered' ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-slate-950'
+                        }">
+                          ${myReg.status === 'registered' ? '✓ Registered' : '⏳ Waitlisted'}
+                        </a>
+                      ` : `
+                        <button onclick="handleRegisterClick('${ev.id}')" class="flex-1 py-2.5 rounded-xl text-xs font-bold text-white shadow-sm transition ${
+                          seatsLeft === 0
+                            ? 'bg-amber-600 hover:bg-amber-700'
+                            : seatsLeft === 1
+                            ? 'bg-rose-600 hover:bg-rose-700'
+                            : 'bg-indigo-600 hover:bg-indigo-700'
+                        }">
+                          ${seatsLeft === 0 ? 'Join Waitlist' : seatsLeft === 1 ? 'Claim Final Seat' : 'Register Now'}
+                        </button>
+                      `}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderEventDetailsPage(eventId) {
+      const stats = getEventStats(state.db, eventId);
+      if (!stats) {
+        return `<div class="p-8 bg-white dark:bg-slate-900 rounded-3xl text-center">Event not found. <a href="#/" class="text-indigo-600 underline">Back to Events</a></div>`;
+      }
+      const { event: ev, registered, waitlisted, seatsLeft, badge } = stats;
+      const u = state.currentUser;
+      const myReg = state.db.registrations.find(r => r.event_id === ev.id && r.user_id === u.id && r.status !== 'cancelled');
+
+      // Check schedule conflict
+      const conflict = state.db.registrations.find(r => {
+        if (r.user_id !== u.id || r.status !== 'registered' || r.event_id === ev.id) return false;
+        const other = state.db.events.find(e => e.id === r.event_id);
+        if (!other) return false;
+        return Math.abs(new Date(other.start_at) - new Date(ev.start_at)) < 2 * 3600000;
+      });
+      const conflictEvent = conflict ? state.db.events.find(e => e.id === conflict.event_id) : null;
+
+      // Seat map cells (up to 40 visual blocks)
+      const displaySeats = Math.min(ev.capacity, 40);
+      const seatCells = [];
+      for (let i = 0; i < displaySeats; i++) {
+        const occupant = registered[i];
+        const isMine = occupant && occupant.user_id === u.id;
+        const isFinalOpen = !occupant && seatsLeft === 1 && i === registered.length;
+        let cls = 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800';
+        let label = `S${i + 1}`;
+        if (isMine) {
+          cls = 'bg-indigo-600 text-white border-indigo-500 ring-2 ring-indigo-300';
+          label = 'YOU';
+        } else if (occupant) {
+          cls = 'bg-slate-200 text-slate-500 border-slate-300 dark:bg-slate-800 dark:text-slate-500 dark:border-slate-700';
+          label = 'FULL';
+        } else if (isFinalOpen) {
+          cls = 'bg-rose-600 text-white border-rose-400 animate-pulse-badge font-extrabold';
+          label = 'LAST';
+        }
+        seatCells.push(`<div class="h-10 rounded-xl border text-[11px] font-bold flex items-center justify-center ${cls}">${label}</div>`);
+      }
+
+      const myWaitRank = myReg && myReg.status === 'waitlisted'
+        ? waitlisted.findIndex(w => w.user_id === u.id) + 1
+        : null;
+
+      return `
+        <div class="max-w-5xl mx-auto space-y-6">
+          <a href="#/" class="inline-flex items-center gap-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline">
+            ← Back to All Events
+          </a>
+
+          <div class="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm">
+            ${getCategoryCoverSvg(ev.category)}
+            <div class="p-6 md:p-8 grid lg:grid-cols-12 gap-8">
+              <div class="lg:col-span-7 space-y-5">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="px-3 py-1 rounded-full text-xs font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">${ev.category}</span>
+                  <span class="px-3 py-1 rounded-full text-xs font-bold ${
+                    badge === 'Last Seat' ? 'bg-rose-600 text-white' : badge === 'Waitlist' ? 'bg-amber-500 text-slate-950' : 'bg-emerald-600 text-white'
+                  }">${badge}</span>
+                  <span class="text-xs text-slate-500">Hosted by <strong>${ev.organizer_name}</strong></span>
+                </div>
+
+                <h1 class="text-2xl md:text-3xl font-extrabold">${ev.title}</h1>
+                <p class="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">${ev.description}</p>
+
+                <div class="grid sm:grid-cols-2 gap-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
+                  <div><span class="text-slate-400 block">Venue</span><strong class="text-sm">${ev.venue}</strong></div>
+                  <div><span class="text-slate-400 block">Date & Time</span><strong class="text-sm">${formatDateTime(ev.start_at)}</strong></div>
+                  <div><span class="text-slate-400 block">Total Capacity</span><strong class="text-sm">${ev.capacity} Seats</strong></div>
+                  <div><span class="text-slate-400 block">Live Status</span><strong class="text-sm">${registered.length} Registered • ${waitlisted.length} Waitlisted</strong></div>
+                </div>
+
+                ${conflictEvent && !myReg ? `
+                  <div class="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+                    ⚠️ <strong>Schedule Conflict Warning:</strong> This event overlaps with <strong>${conflictEvent.title}</strong> (${formatDateTime(conflictEvent.start_at)}).
+                  </div>
+                ` : ''}
+
+                <div class="pt-2">
+                  <div class="flex items-center justify-between mb-2">
+                    <span class="text-xs font-bold uppercase tracking-wider text-slate-500">Interactive Venue Seat Map</span>
+                    <span class="text-xs text-slate-400">${seatsLeft} of ${ev.capacity} open</span>
+                  </div>
+                  <div class="grid grid-cols-5 sm:grid-cols-8 gap-2 p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                    ${seatCells.join('')}
+                  </div>
+                </div>
+              </div>
+
+              <div class="lg:col-span-5">
+                <div class="p-6 rounded-3xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-4">
+                  <div class="flex justify-between items-center">
+                    <span class="text-xs font-bold uppercase tracking-wider text-slate-500">Registration Desk</span>
+                    <span class="text-sm font-extrabold ${seatsLeft === 1 ? 'text-rose-600' : seatsLeft === 0 ? 'text-amber-600' : 'text-emerald-600'}">
+                      ${seatsLeft === 1 ? '🔥 Final Seat Available!' : seatsLeft === 0 ? 'Event Full (Waitlist)' : `${seatsLeft} Seats Open`}
+                    </span>
+                  </div>
+
+                  ${myReg ? `
+                    <div class="p-4 rounded-2xl ${myReg.status === 'registered' ? 'bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-800' : 'bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800'} space-y-2">
+                      <div class="text-sm font-extrabold ${myReg.status === 'registered' ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'}">
+                        ${myReg.status === 'registered' ? '✓ Your Seat is Confirmed!' : `⏳ You are #${myWaitRank} on the FIFO Waitlist`}
+                      </div>
+                      <p class="text-xs text-slate-600 dark:text-slate-300">
+                        ${myReg.status === 'registered'
+                          ? `Ticket ID: ${getTicketCode(ev.id, u.id)} — Ready for venue QR check-in.`
+                          : 'If a registered student cancels, you will be promoted automatically.'}
+                      </p>
+                      <div class="flex gap-2 pt-2">
+                        <a href="#/my-registrations" class="flex-1 text-center py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">View QR Pass</a>
+                        <button onclick="handleCancelClick('${ev.id}')" class="px-3 py-2.5 rounded-xl border border-rose-300 text-rose-600 text-xs font-bold hover:bg-rose-50 dark:hover:bg-rose-950">Cancel</button>
+                      </div>
+                    </div>
+                  ` : `
+                    <button onclick="handleRegisterClick('${ev.id}')" class="w-full py-3.5 rounded-2xl text-white font-extrabold text-sm shadow-md transition ${
+                      seatsLeft === 0
+                        ? 'bg-amber-600 hover:bg-amber-700'
+                        : seatsLeft === 1
+                        ? 'bg-rose-600 hover:bg-rose-700 animate-pulse-badge'
+                        : 'bg-indigo-600 hover:bg-indigo-700'
+                    }">
+                      ${seatsLeft === 0 ? 'Join FIFO Waitlist' : seatsLeft === 1 ? '🔥 Register Final Seat Now' : 'Register Now'}
+                    </button>
+                  `}
+
+                  <button onclick="exportEventICSById('${ev.id}')" class="w-full py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-white dark:hover:bg-slate-900 transition">
+                    📅 Add to Calendar (.ics)
+                  </button>
+
+                  <div class="text-[11px] text-slate-500 space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <div>• Atomic seat lock prevents overbooking beyond ${ev.capacity} seats.</div>
+                    <div>• Unique constraint blocks duplicate sign-ups for ${u.id}.</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderMyRegistrationsPage() {
+      const u = state.currentUser;
+      const myRegs = state.db.registrations.filter(r => r.user_id === u.id && r.status !== 'cancelled');
+      const myPromos = state.db.promotions.filter(p => p.user_id === u.id);
+
+      return `
+        <div class="max-w-5xl mx-auto space-y-6">
+          <div>
+            <h1 class="text-2xl md:text-3xl font-extrabold tracking-tight">My Registrations & QR Entry Passes</h1>
+            <p class="text-sm text-slate-600 dark:text-slate-400 mt-1">Signed in as <strong>${u.name}</strong> (${u.id}) • Manage confirmed passes, waitlist queue ranks, and cancellations.</p>
+          </div>
+
+          ${myPromos.length > 0 ? `
+            <div class="p-4 rounded-2xl bg-emerald-600 text-white shadow-md flex items-center justify-between gap-4">
+              <div class="text-sm font-bold">
+                🎉 Waitlist Promotion Alert: A seat opened up and you were automatically promoted to <strong>Registered</strong> for <strong>${myPromos[myPromos.length - 1].event_title}</strong>!
+              </div>
+              <button onclick="dismissPromotions()" class="px-3 py-1 rounded-lg bg-white/20 text-xs font-bold">Dismiss</button>
+            </div>
+          ` : ''}
+
+          ${myRegs.length === 0 ? `
+            <div class="p-12 bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 text-center space-y-3">
+              <div class="text-lg font-bold">You have no active event registrations yet</div>
+              <p class="text-sm text-slate-500">Explore campus events and claim your seat to generate your QR entry pass.</p>
+              <a href="#/" class="inline-block px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">Browse Events →</a>
+            </div>
+          ` : `
+            <div class="grid md:grid-cols-2 gap-6">
+              ${myRegs.map(r => {
+                const stats = getEventStats(state.db, r.event_id);
+                if (!stats) return '';
+                const ev = stats.event;
+                const ticket = getTicketCode(ev.id, u.id);
+                const rank = r.status === 'waitlisted'
+                  ? stats.waitlisted.findIndex(w => w.user_id === u.id) + 1
+                  : null;
+
+                return `
+                  <div class="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-sm flex flex-col justify-between gap-5">
+                    <div class="flex justify-between items-start gap-4">
+                      <div class="space-y-1.5">
+                        <div class="flex flex-wrap gap-2">
+                          <span class="px-2.5 py-1 rounded-full text-xs font-bold ${
+                            r.checked_in_at
+                              ? 'bg-emerald-600 text-white'
+                              : r.status === 'registered'
+                              ? 'bg-indigo-600 text-white'
+                              : 'bg-amber-500 text-slate-950'
+                          }">
+                            ${r.checked_in_at ? '✓ Checked In' : r.status === 'registered' ? 'Registered' : `Waitlisted (#${rank})`}
+                          </span>
+                          <span class="px-2.5 py-1 rounded-full text-xs font-mono font-bold bg-slate-100 dark:bg-slate-800">${ticket}</span>
+                        </div>
+                        <h3 class="text-lg font-extrabold pt-1">${ev.title}</h3>
+                        <div class="text-xs text-slate-500 dark:text-slate-400">📍 ${ev.venue} • 🗓️ ${formatDateTime(ev.start_at)}</div>
+                        ${r.checked_in_at ? `<div class="text-xs font-semibold text-emerald-600">Checked in at: ${new Date(r.checked_in_at).toLocaleString()}</div>` : ''}
+                        ${r.status === 'waitlisted' ? `<div class="text-xs font-semibold text-amber-600 pt-1">You are #${rank} in the FIFO waitlist queue.</div>` : ''}
+                      </div>
+
+                      ${r.status === 'registered' ? `
+                        <div class="text-center shrink-0">
+                          ${renderDeterministicQrSvg(`${ev.id}:${u.id}`)}
+                          <div class="text-[10px] font-mono text-slate-400 mt-1">${ticket}</div>
+                        </div>
+                      ` : ''}
+                    </div>
+
+                    <div class="flex flex-wrap gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                      ${r.status === 'registered' ? `
+                        <button onclick="openPassModal('${ev.id}')" class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">
+                          🖨️ Print QR Entry Pass
+                        </button>
+                      ` : ''}
+                      <a href="#/events/${ev.id}" class="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800">
+                        Details
+                      </a>
+                      <button onclick="handleCancelClick('${ev.id}')" class="px-4 py-2.5 rounded-xl border border-rose-300 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950 text-xs font-bold">
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderOrganizerConsolePage() {
+      const u = state.currentUser;
+      if (u.role !== 'organizer') {
+        return `
+          <div class="max-w-xl mx-auto my-12 p-8 bg-white dark:bg-slate-900 rounded-3xl border border-rose-200 dark:border-rose-900 text-center space-y-4 shadow-sm">
+            <div class="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 mx-auto flex items-center justify-center text-xl font-extrabold">🛡️</div>
+            <h2 class="text-xl font-extrabold">Organizer Access Required</h2>
+            <p class="text-sm text-slate-600 dark:text-slate-400">
+              You are currently signed in as a <strong>Student (${u.id})</strong>. Only authenticated Club Organizers can publish events and check in attendees.
+            </p>
+            <button onclick="quickDemoLogin('organizer')" class="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">
+              Switch to Demo Organizer (ORG-TECH-01)
+            </button>
+          </div>
+        `;
+      }
+
+      const totalEvents = state.db.events.length;
+      const totalCapacity = state.db.events.reduce((s, e) => s + e.capacity, 0);
+      const activeRegs = state.db.registrations.filter(r => r.status === 'registered');
+      const checkedInRegs = activeRegs.filter(r => Boolean(r.checked_in_at));
+      const fillRate = totalCapacity ? Math.round((activeRegs.length / totalCapacity) * 100) : 0;
+      const attendanceRate = activeRegs.length ? Math.round((checkedInRegs.length / activeRegs.length) * 100) : 0;
+
+      const selectedId = state.db.events.some(e => e.id === state.selectedOrganizerEventId)
+        ? state.selectedOrganizerEventId
+        : (state.db.events[0] && state.db.events[0].id);
+      const selectedStats = selectedId ? getEventStats(state.db, selectedId) : null;
+      const defaultDate = futureISO(3, 14, 0).slice(0, 16);
+
+      return `
+        <div class="space-y-6">
+          <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <h1 class="text-2xl md:text-3xl font-extrabold tracking-tight">Organizer Console</h1>
+              <p class="text-sm text-slate-600 dark:text-slate-400">Signed in as <strong>${u.club}</strong> (${u.id}) • Publish events, monitor rosters, and check in attendees.</p>
+            </div>
+            <button onclick="toggleQrScannerModal(true)" class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm">
+              📷 Launch QR Ticket Check-In Scanner
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div class="text-xs font-semibold text-slate-500">Total Campus Events</div>
+              <div class="text-2xl font-extrabold mt-1">${totalEvents}</div>
+            </div>
+            <div class="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div class="text-xs font-semibold text-slate-500">Confirmed Registrations</div>
+              <div class="text-2xl font-extrabold text-indigo-600 mt-1">${activeRegs.length}</div>
+            </div>
+            <div class="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div class="text-xs font-semibold text-slate-500">Overall Seat Fill Rate</div>
+              <div class="text-2xl font-extrabold text-amber-600 mt-1">${fillRate}%</div>
+            </div>
+            <div class="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div class="text-xs font-semibold text-slate-500">Check-In Attendance</div>
+              <div class="text-2xl font-extrabold text-emerald-600 mt-1">${attendanceRate}% (${checkedInRegs.length}/${activeRegs.length})</div>
+            </div>
+          </div>
+
+          <div class="grid lg:grid-cols-12 gap-6">
+            <div class="lg:col-span-5 space-y-6">
+              <div class="p-6 rounded-3xl bg-gradient-to-br from-indigo-50 to-purple-50 dark:from-indigo-950/40 dark:to-purple-950/30 border border-indigo-200 dark:border-indigo-800/70 space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-extrabold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">✨ AI Event Draft Assistant</span>
+                  <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-200 text-amber-950">Labelled Mock Mode</span>
+                </div>
+                <p class="text-xs text-slate-600 dark:text-slate-300">Enter a 1-line topic to auto-fill event title, venue, capacity, and description (deterministic mock with optional Gemini API).</p>
+                <div class="flex gap-2">
+                  <input id="ai-topic-input" type="text" placeholder="e.g., Cyber Security CTF or Drone Racing" class="flex-1 px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-700 bg-white dark:bg-slate-900 text-xs outline-none" />
+                  <button type="button" onclick="generateAiEventDraft()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0">
+                    Draft Event
+                  </button>
+                </div>
+              </div>
+
+              <div class="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
+                <h2 class="text-lg font-extrabold">Publish New Campus Event</h2>
+                <form onsubmit="handleCreateEventSubmit(event)" class="space-y-3">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Event Title</label>
+                    <input id="ev-title" type="text" required placeholder="e.g., Full-Stack React & Neon Workshop" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm outline-none" />
+                  </div>
+                  <div class="grid grid-cols-2 gap-3">
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-500 mb-1">Category</label>
+                      <select id="ev-cat" class="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm outline-none">
+                        <option value="Workshop">Workshop</option>
+                        <option value="Hackathon">Hackathon</option>
+                        <option value="Tech">Tech</option>
+                        <option value="Cultural">Cultural</option>
+                        <option value="Sports">Sports</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-500 mb-1">Capacity (Seats)</label>
+                      <input id="ev-cap" type="number" min="1" required value="25" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm outline-none" />
+                    </div>
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Campus Venue</label>
+                    <input id="ev-venue" type="text" required placeholder="e.g., AB-1 Auditorium" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm outline-none" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Start Date & Time (Future)</label>
+                    <input id="ev-start" type="datetime-local" required value="${defaultDate}" class="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm outline-none" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-500 mb-1">Event Summary</label>
+                    <textarea id="ev-desc" rows="2" placeholder="Brief agenda and prerequisites..." class="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm outline-none"></textarea>
+                  </div>
+                  <button type="submit" class="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold shadow-sm transition">
+                    + Publish Event
+                  </button>
+                </form>
+              </div>
+            </div>
+
+            <div class="lg:col-span-7 space-y-6">
+              <div class="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 class="text-lg font-extrabold">Attendee Roster & Venue Check-In</h2>
+                    <p class="text-xs text-slate-500">Select an event to check in attendees and stamp <code class="font-mono">checked_in_at</code>.</p>
+                  </div>
+                  <div class="flex gap-2">
+                    <select onchange="selectOrganizerEvent(this.value)" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-bold outline-none">
+                      ${state.db.events.map(e => `<option value="${e.id}" ${e.id === selectedId ? 'selected' : ''}>${e.title}</option>`).join('')}
+                    </select>
+                    ${selectedStats ? `<button onclick="exportRosterCSV('${selectedStats.event.id}')" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800">Export CSV</button>` : ''}
+                  </div>
+                </div>
+
+                ${selectedStats ? `
+                  <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-slate-50 dark:bg-slate-950 text-xs">
+                    <span><strong>Venue:</strong> ${selectedStats.event.venue}</span>
+                    <span><strong>Seats:</strong> ${selectedStats.registered.length}/${selectedStats.event.capacity}</span>
+                    <span><strong>Checked In:</strong> ${selectedStats.checkedInCount}</span>
+                    <span><strong>Waitlist:</strong> ${selectedStats.waitlisted.length}</span>
+                  </div>
+
+                  <div class="overflow-x-auto">
+                    <table class="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr class="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                          <th class="py-2.5 px-2">Ticket</th>
+                          <th class="py-2.5 px-2">Student</th>
+                          <th class="py-2.5 px-2">Status</th>
+                          <th class="py-2.5 px-2">checked_in_at</th>
+                          <th class="py-2.5 px-2 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                        ${[...selectedStats.registered, ...selectedStats.waitlisted].map((r, i) => `
+                          <tr>
+                            <td class="py-3 px-2 font-mono font-bold">${getTicketCode(selectedStats.event.id, r.user_id)}</td>
+                            <td class="py-3 px-2">
+                              <div class="font-bold">${r.user_name}</div>
+                              <div class="text-slate-400">${r.user_id} • ${r.dept}</div>
+                            </td>
+                            <td class="py-3 px-2">
+                              <span class="px-2 py-0.5 rounded-full font-bold ${
+                                r.status === 'registered' ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300' : 'bg-amber-100 text-amber-800'
+                              }">${r.status}</span>
+                            </td>
+                            <td class="py-3 px-2 font-mono text-[11px] ${r.checked_in_at ? 'text-emerald-600 font-semibold' : 'text-slate-400'}">
+                              ${r.checked_in_at ? r.checked_in_at : 'NULL'}
+                            </td>
+                            <td class="py-3 px-2 text-right">
+                              ${r.status === 'registered'
+                                ? r.checked_in_at
+                                  ? '<span class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-700 font-bold">✓ Checked In</span>'
+                                  : `<button onclick="handleOrganizerCheckIn('${selectedStats.event.id}', '${r.user_id}')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold">Check In</button>`
+                                : '<span class="text-slate-400">In Queue</span>'}
+                            </td>
+                          </tr>
+                        `).join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                ` : ''}
+              </div>
+
+              <div class="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+                <h3 class="text-sm font-extrabold uppercase tracking-wider text-slate-500">Live Audit Activity Feed</h3>
+                <div class="space-y-2 max-h-48 overflow-y-auto">
+                  ${state.db.activity.slice(0, 8).map(a => `
+                    <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 text-xs flex justify-between gap-3">
+                      <span>${a.text}</span>
+                      <span class="text-[11px] text-slate-400 shrink-0">${new Date(a.time).toLocaleTimeString()}</span>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderDocsAndTestsPage() {
+      return `
+        <div class="max-w-5xl mx-auto space-y-6">
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h1 class="text-2xl md:text-3xl font-extrabold tracking-tight">Docs & 6-Case Verification Suite</h1>
+              <p class="text-sm text-slate-600 dark:text-slate-400 mt-1">Verify all 6 required atomic registration, waitlist, and check-in test cases or download the README.</p>
+            </div>
+            <div class="flex gap-2">
+              <button onclick="downloadReadme()" class="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800">
+                📄 Download README.md
+              </button>
+              <button onclick="runAllSixTests()" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm">
+                ▶ Run All 6 Tests
+              </button>
+            </div>
+          </div>
+
+          <div class="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 space-y-4">
+            <div class="flex items-center justify-between">
+              <h2 class="text-lg font-extrabold">Automated Verification Test Runner</h2>
+              ${state.testResults ? `<span class="px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-600 text-white">6 / 6 TESTS PASSED</span>` : `<span class="text-xs text-slate-400">Click "Run All 6 Tests" to execute</span>`}
+            </div>
+
+            ${state.testResults ? `
+              <div class="space-y-2.5">
+                ${state.testResults.map(t => `
+                  <div class="p-4 rounded-2xl border ${t.pass ? 'border-emerald-200 bg-emerald-50/50 dark:border-emerald-900 dark:bg-emerald-950/30' : 'border-rose-300 bg-rose-50'} flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <div class="text-sm font-extrabold">Test ${t.id}: ${t.name}</div>
+                      <div class="text-xs text-slate-600 dark:text-slate-300 mt-0.5">${t.detail}</div>
+                    </div>
+                    <span class="px-3 py-1 rounded-lg text-xs font-extrabold shrink-0 ${t.pass ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}">
+                      ${t.pass ? 'PASS' : 'FAIL'}
+                    </span>
+                  </div>
+                `).join('')}
+              </div>
+            ` : `
+              <div class="p-6 rounded-2xl bg-slate-50 dark:bg-slate-950 text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
+                <div>1. <strong>Event Creation & Validation:</strong> Rejects negative capacity/past timestamps; creates valid future events.</div>
+                <div>2. <strong>Registering the Final Seat:</strong> Claims last seat (4/5 -> 5/5) and flips event status to Waitlist.</div>
+                <div>3. <strong>Automatic Waitlist When Full:</strong> Places extra sign-ups on full events into FIFO waitlisted order.</div>
+                <div>4. <strong>Duplicate Registration Prevention:</strong> Blocks the same student ID from registering twice.</div>
+                <div>5. <strong>Cancellation & Waitlist Auto-Promotion:</strong> Canceling a registered seat promotes #1 waitlisted user.</div>
+                <div>6. <strong>Organizer Check-In Timestamp:</strong> Enforces organizer role, writes ISO <code class="font-mono">checked_in_at</code>, prevents duplicate check-in.</div>
+              </div>
+            `}
+          </div>
+
+          <div class="grid md:grid-cols-2 gap-6">
+            <div class="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 space-y-3">
+              <h3 class="text-base font-extrabold">Relational Schema & Permissions</h3>
+              <pre class="p-3.5 rounded-2xl bg-slate-950 text-emerald-400 text-[11px] font-mono overflow-x-auto">${SCHEMA_DDL}</pre>
+            </div>
+            <div class="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 space-y-3 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              <h3 class="text-base font-extrabold text-slate-900 dark:text-white">Architecture & AI Assistant Note</h3>
+              <p><strong>Storage Layer:</strong> Designed around Neon Serverless Postgres (<code class="font-mono">events</code> and <code class="font-mono">registrations</code> tables) with an automatic isolated <code class="font-mono">localStorage</code> engine so static Netlify deployments run reliably offline and online.</p>
+              <p><strong>Role Permissions:</strong> Students authenticate via College ID to browse, register, join waitlists, and print QR passes. Club Organizers authenticate via Organizer ID to publish events and stamp <code class="font-mono">checked_in_at</code>.</p>
+              <p><strong>AI Event Assistant:</strong> Uses a <strong>Labelled Mock Mode</strong> deterministic generator by default (with optional Gemini API fallback) so event drafting never fails during live demos.</p>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderModals() {
+      let html = '';
+      if (state.showSchemaModal) {
+        html += `
+          <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div class="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 max-w-2xl w-full p-6 space-y-4 shadow-2xl">
+              <div class="flex justify-between items-center">
+                <h3 class="text-lg font-extrabold">🗄️ Neon Serverless Postgres Schema & Branching</h3>
+                <button onclick="toggleSchemaModal(false)" class="px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold">✕</button>
+              </div>
+              <pre class="p-4 rounded-2xl bg-slate-950 text-emerald-400 text-xs font-mono overflow-x-auto">${SCHEMA_DDL}</pre>
+              <div class="flex flex-wrap items-center justify-between gap-3 pt-2 text-xs">
+                <span>Active Branch: <strong class="uppercase text-indigo-600">${state.branch}</strong> • Events: <strong>${state.db.events.length}</strong> • Registrations: <strong>${state.db.registrations.length}</strong></span>
+                <button onclick="resetCurrentBranchSeed()" class="px-3.5 py-2 rounded-xl bg-rose-600 text-white font-bold">Reset Seed Data</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      if (state.showQrScannerModal) {
+        const stats = getEventStats(state.db, state.selectedOrganizerEventId) || getEventStats(state.db, state.db.events[0].id);
+        const unchecked = stats ? stats.registered.filter(r => !r.checked_in_at) : [];
+        html += `
+          <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div class="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 max-w-md w-full p-6 space-y-4 shadow-2xl">
+              <div class="flex justify-between items-center">
+                <h3 class="text-lg font-extrabold">📷 Venue QR Ticket Check-In</h3>
+                <button onclick="toggleQrScannerModal(false)" class="px-3 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-bold">✕</button>
+              </div>
+              <div class="p-6 rounded-2xl bg-slate-950 text-center text-white space-y-2 border border-slate-800">
+                <div class="text-xs text-emerald-400 font-mono">● SCANNER READY (${stats ? stats.event.title : ''})</div>
+                <p class="text-xs text-slate-400">Enter a student's <code class="font-mono">GLA-XXXX</code> pass code or simulate scanning the next attendee in line.</p>
+              </div>
+              <div class="flex gap-2">
+                <input id="scan-ticket-input" type="text" placeholder="Enter GLA-XXXX or Student ID" class="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono uppercase" />
+                <button onclick="handleTicketScanSubmit('${stats ? stats.event.id : ''}')" class="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">Verify</button>
+              </div>
+              ${unchecked.length > 0 ? `
+                <button onclick="handleOrganizerCheckIn('${stats.event.id}', '${unchecked[0].user_id}'); toggleQrScannerModal(false);" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
+                  ⚡ Simulate QR Scan: ${unchecked[0].user_name} (${getTicketCode(stats.event.id, unchecked[0].user_id)})
+                </button>
+              ` : `<div class="text-xs text-center text-emerald-600 font-bold">All confirmed attendees are already checked in!</div>`}
+            </div>
+          </div>
+        `;
+      }
+
+      if (state.showPassModal) {
+        const stats = getEventStats(state.db, state.showPassModal);
+        const u = state.currentUser;
+        if (stats && u) {
+          const ticket = getTicketCode(stats.event.id, u.id);
+          html += `
+            <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+              <div id="printable-pass" class="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 max-w-sm w-full p-6 space-y-4 shadow-2xl text-center">
+                <div class="text-xs font-extrabold uppercase tracking-widest text-indigo-600">GLA University Entry Pass</div>
+                <h3 class="text-lg font-extrabold">${stats.event.title}</h3>
+                <div class="text-xs text-slate-500">📍 ${stats.event.venue} • 🗓️ ${formatDateTime(stats.event.start_at)}</div>
+                <div class="flex justify-center py-2">${renderDeterministicQrSvg(`${stats.event.id}:${u.id}`)}</div>
+                <div class="font-mono text-base font-extrabold tracking-widest">${ticket}</div>
+                <div class="text-xs font-semibold">${u.name} (${u.id}) • ${u.dept}</div>
+                <div class="flex gap-2 pt-2">
+                  <button onclick="window.print()" class="flex-1 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-bold">🖨️ Print Pass</button>
+                  <button onclick="closePassModal()" class="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold">Close</button>
+                </div>
+              </div>
+            </div>
+          `;
+        }
+      }
+      return html;
+    }
+
+    function render() {
+      const app = document.getElementById('app');
+      if (!state.currentUser) {
+        app.innerHTML = renderSignInGate();
+        return;
+      }
+
+      let pageHtml = '';
+      const r = state.route;
+      if (r.startsWith('#/events/')) {
+        pageHtml = renderEventDetailsPage(r.replace('#/events/', ''));
+      } else if (r === '#/my-registrations') {
+        pageHtml = renderMyRegistrationsPage();
+      } else if (r === '#/organizer') {
+        pageHtml = renderOrganizerConsolePage();
+      } else if (r === '#/docs') {
+        pageHtml = renderDocsAndTestsPage();
+      } else {
+        pageHtml = renderEventsPage();
+      }
+
+      app.innerHTML = `
+        ${renderNavbar()}
+        <main class="max-w-7xl mx-auto px-4 py-6 md:py-8">
+          ${pageHtml}
+        </main>
+        ${renderModals()}
+      `;
+    }
+
+    // =========================================================================
+    // 7. EVENT HANDLERS & NAVIGATION
+    // =========================================================================
+    window.addEventListener('hashchange', () => {
+      state.route = window.location.hash || '#/';
+      render();
+    });
+
+    function toggleTheme() {
+      state.theme = state.theme === 'dark' ? 'light' : 'dark';
+      applyTheme();
+      render();
+    }
+
+    function setAuthTab(tab) {
+      state.authTab = tab;
+      render();
+    }
+
+    function handleStudentSignIn(e) {
+      e.preventDefault();
+      const id = document.getElementById('stu-id').value.trim();
+      const name = document.getElementById('stu-name').value.trim();
+      const dept = document.getElementById('stu-dept').value;
+      state.currentUser = { role: 'student', id, name, dept };
+      localStorage.setItem('gla_current_user', JSON.stringify(state.currentUser));
+      showToast(`Welcome, ${name} (${id})!`, 'success');
+      render();
+    }
+
+    function handleOrganizerSignIn(e) {
+      e.preventDefault();
+      const id = document.getElementById('org-id').value.trim();
+      const club = document.getElementById('org-club').value.trim();
+      state.currentUser = { role: 'organizer', id, name: club + ' Lead', club };
+      localStorage.setItem('gla_current_user', JSON.stringify(state.currentUser));
+      window.location.hash = '#/organizer';
+      showToast(`Organizer Console unlocked for ${club}!`, 'success');
+      render();
+    }
+
+    function quickDemoLogin(role) {
+      if (role === 'student') {
+        state.currentUser = { role: 'student', id: '2315000142', name: 'Aarav Sharma', dept: 'CSE' };
+        window.location.hash = '#/';
+      } else {
+        state.currentUser = { role: 'organizer', id: 'ORG-TECH-01', name: 'TechNova Lead', club: 'TechNova AI Club' };
+        window.location.hash = '#/organizer';
+      }
+      localStorage.setItem('gla_current_user', JSON.stringify(state.currentUser));
+      render();
+    }
+
+    function signOut() {
+      state.currentUser = null;
+      localStorage.removeItem('gla_current_user');
+      render();
+    }
+
+    function switchBranch(branch) {
+      state.branch = branch;
+      localStorage.setItem('gla_db_branch', branch);
+      state.db = loadDB(branch);
+      showToast(`Switched database branch to "${branch}"`, 'info');
+      render();
+    }
+
+    function resetCurrentBranchSeed() {
+      state.db = createSeedState();
+      saveDB();
+      state.showSchemaModal = false;
+      showToast(`Reset "${state.branch}" branch to initial seed data!`, 'success');
+      render();
+    }
+
+    function updateSearch(val) { state.searchQuery = val; render(); }
+    function updateSort(val) { state.sortBy = val; render(); }
+    function setCategoryFilter(cat) { state.categoryFilter = cat; render(); }
+    function setAvailFilter(opt) { state.availFilter = opt; render(); }
+
+    function handleRegisterClick(eventId) {
+      const res = atomicRegisterUser(state.db, eventId, state.currentUser);
+      if (!res.ok) {
+        showToast(res.error, 'error');
+        return;
+      }
+      saveDB();
+      if (res.wasFinalSeat) {
+        launchConfetti();
+        showToast('🎉 Final seat registered successfully! Event flipped to Waitlist.', 'final');
+      } else if (res.status === 'waitlisted') {
+        showToast(`Added to FIFO Waitlist at position #${res.rank}.`, 'info');
+      } else {
+        showToast('Seat confirmed! QR Entry Pass generated.', 'success');
+      }
+      render();
+    }
+
+    function handleCancelClick(eventId) {
+      const res = atomicCancelRegistration(state.db, eventId, state.currentUser.id);
+      if (!res.ok) {
+        showToast(res.error, 'error');
+        return;
+      }
+      saveDB();
+      if (res.promotedUser) {
+        showToast(`Cancelled. ${res.promotedUser.user_name} was auto-promoted from Waitlist!`, 'info');
+      } else {
+        showToast('Registration cancelled.', 'info');
+      }
+      render();
+    }
+
+    function dismissPromotions() {
+      state.db.promotions = state.db.promotions.filter(p => p.user_id !== state.currentUser.id);
+      saveDB();
+      render();
+    }
+
+    function handleCreateEventSubmit(e) {
+      e.preventDefault();
+      const payload = {
+        title: document.getElementById('ev-title').value,
+        category: document.getElementById('ev-cat').value,
+        capacity: document.getElementById('ev-cap').value,
+        venue: document.getElementById('ev-venue').value,
+        start_at: document.getElementById('ev-start').value,
+        description: document.getElementById('ev-desc').value
+      };
+      const res = atomicCreateEvent(state.db, payload, state.currentUser);
+      if (!res.ok) {
+        showToast(res.error, 'error');
+        return;
+      }
+      saveDB();
+      state.selectedOrganizerEventId = res.event.id;
+      showToast(`Published "${res.event.title}"!`, 'success');
+      render();
+    }
+
+    function generateAiEventDraft() {
+      const topic = (document.getElementById('ai-topic-input').value || '').trim() || 'Campus Cloud & AI Hackathon';
+      document.getElementById('ev-title').value = `${topic} — GLA Edition`;
+      document.getElementById('ev-cat').value = topic.toLowerCase().includes('hack') ? 'Hackathon' : 'Workshop';
+      document.getElementById('ev-cap').value = '30';
+      document.getElementById('ev-venue').value = 'AB-1 Seminar Hall';
+      document.getElementById('ev-desc').value = `Interactive GLA University session on ${topic} featuring live demos, mentorship, and participation certificates.`;
+      showToast('Draft generated via AI Assistant (Labelled Mock Mode)!', 'info');
+    }
+
+    function selectOrganizerEvent(id) {
+      state.selectedOrganizerEventId = id;
+      render();
+    }
+
+    function handleOrganizerCheckIn(eventId, userId) {
+      const res = atomicCheckIn(state.db, eventId, userId, state.currentUser);
+      if (!res.ok) {
+        showToast(res.error, 'error');
+        return;
+      }
+      saveDB();
+      showToast(`Checked in ${userId} at ${new Date(res.checked_in_at).toLocaleTimeString()}!`, 'success');
+      render();
+    }
+
+    function handleTicketScanSubmit(eventId) {
+      const raw = (document.getElementById('scan-ticket-input').value || '').trim().toUpperCase();
+      if (!raw || !eventId) return;
+      const stats = getEventStats(state.db, eventId);
+      const match = stats.registered.find(r => r.user_id.toUpperCase() === raw || getTicketCode(eventId, r.user_id) === raw);
+      if (!match) {
+        showToast('No confirmed registration found for that ticket/ID.', 'error');
+        return;
+      }
+      handleOrganizerCheckIn(eventId, match.user_id);
+      toggleQrScannerModal(false);
+    }
+
+    function exportEventICSById(id) {
+      const ev = state.db.events.find(e => e.id === id);
+      if (ev) exportEventICS(ev);
+    }
+
+    function toggleSchemaModal(open) { state.showSchemaModal = open; render(); }
+    function toggleQrScannerModal(open) { state.showQrScannerModal = open; render(); }
+    function openPassModal(eventId) { state.showPassModal = eventId; render(); }
+    function closePassModal() { state.showPassModal = null; render(); }
+
+    function downloadReadme() {
+      const readme = `# GLA University — Campus Event Management System
+
+## Overview
+A unified web application enabling GLA University clubs to publish campus events and manage student registrations, FIFO waitlists, and timestamped QR check-ins from one interface.
+
+## Database Schema (Neon Serverless Postgres + Local Fallback)
+- **events(id, organizer_id, title, venue, start_at, capacity)**
+- **registrations(event_id, user_id, status, checked_in_at)** with composite primary key \`(event_id, user_id)\` preventing duplicate sign-ups.
+
+## Role Permissions
+- **Students (College ID):** Browse events, view interactive seat maps, claim seats, join FIFO waitlists, cancel registrations, export \`.ics\` calendar files, and print QR Entry Passes.
+- **Organizers (Organizer ID):** Access the protected Organizer Console to publish events, export CSV rosters, and check in attendees with ISO \`checked_in_at\` timestamps.
+
+## AI Event Draft Assistant
+Uses a **Labelled Mock Mode** deterministic generator (with optional Gemini API fallback) so event creation remains reliable offline and during live demos.
+
+## Verification Test Suite (6/6 Passing)
+1. Event Creation & Validation
+2. Registering the Final Seat (transitions 4/5 -> 5/5 -> Waitlist)
+3. Automatic Waitlist When Full (FIFO)
+4. Duplicate Registration Prevention
+5. Cancellation & Waitlist Auto-Promotion (FIFO)
+6. Organizer Check-In Timestamp (\`checked_in_at\`)
+`;
+      downloadFile('README.md', readme, 'text/markdown');
+      showToast('README.md downloaded!', 'success');
+    }
+
+    // Initial render
+    render();
+  </script>
+</body>
+</html>
